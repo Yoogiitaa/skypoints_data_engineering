@@ -1,0 +1,140 @@
+
+USE DATABASE SKYPOINTS_DB;
+
+INSERT INTO STAGING.MEMBER_STG
+(
+    MEMBER_NAME,
+    MEMBER_ID,
+    ENROLLMENT_DATE,
+    LAST_FLIGHT_DATE,
+    TIER_CODE,
+    AGENT_NAME,
+    STATE,
+    COUNTRY,
+    DOB_RAW,
+    DOB,
+    IS_ACTIVE,
+    AGE,
+    STALE_MEMBER,
+    IS_VALID,
+    REJECTION_REASON,
+    BATCH_ID,
+    SOURCE_FILE_NAME,
+    SOURCE_ROW_NUMBER
+)
+
+WITH PARSED AS
+(
+    SELECT
+        SPLIT_PART(RAW_RECORD, '|', 3)  AS MEMBER_NAME,
+        SPLIT_PART(RAW_RECORD, '|', 4)  AS MEMBER_ID,
+        SPLIT_PART(RAW_RECORD, '|', 5)  AS ENROLLMENT_RAW,
+        SPLIT_PART(RAW_RECORD, '|', 6)  AS FLIGHT_RAW,
+        SPLIT_PART(RAW_RECORD, '|', 7)  AS TIER_CODE,
+        SPLIT_PART(RAW_RECORD, '|', 8)  AS AGENT_NAME,
+        SPLIT_PART(RAW_RECORD, '|', 9)  AS STATE,
+        SPLIT_PART(RAW_RECORD, '|', 10) AS COUNTRY,
+        SPLIT_PART(RAW_RECORD, '|', 11) AS DOB_RAW,
+        SPLIT_PART(RAW_RECORD, '|', 12) AS IS_ACTIVE,
+
+        BATCH_ID,
+        SOURCE_FILE_NAME,
+        SOURCE_ROW_NUMBER
+
+    FROM STAGING.MEMBER_RAW
+    WHERE RECORD_TYPE = 'D'
+),
+
+CONVERTED AS
+(
+    SELECT
+        *,
+        TRY_TO_DATE(ENROLLMENT_RAW, 'YYYYMMDD')
+            AS ENROLLMENT_DATE,
+
+        TRY_TO_DATE(FLIGHT_RAW, 'YYYYMMDD')
+            AS LAST_FLIGHT_DATE,
+
+        -- Provisional assumption: MMDDYYYY
+        TRY_TO_DATE(DOB_RAW, 'MMDDYYYY')
+            AS DOB
+
+    FROM PARSED
+),
+
+DERIVED AS
+(
+    SELECT
+        *,
+
+        CASE
+            WHEN DOB IS NOT NULL THEN
+                DATEDIFF(YEAR, DOB, CURRENT_DATE())
+                - IFF(
+                    TO_CHAR(CURRENT_DATE(), 'MMDD')
+                    < TO_CHAR(DOB, 'MMDD'),
+                    1, 0
+                )
+        END AS AGE,
+
+        CASE
+            WHEN LAST_FLIGHT_DATE IS NULL THEN NULL
+            WHEN DATEDIFF(
+                DAY,
+                LAST_FLIGHT_DATE,
+                CURRENT_DATE()
+            ) > 90 THEN TRUE
+            ELSE FALSE
+        END AS STALE_MEMBER,
+
+        CASE
+            WHEN MEMBER_NAME IS NULL OR TRIM(MEMBER_NAME) = ''
+                THEN 'MEMBER_NAME_MISSING'
+
+            WHEN MEMBER_ID IS NULL OR TRIM(MEMBER_ID) = ''
+                THEN 'MEMBER_ID_MISSING'
+
+            WHEN LENGTH(MEMBER_ID) > 18
+                THEN 'MEMBER_ID_TOO_LONG'
+
+            WHEN ENROLLMENT_DATE IS NULL
+                THEN 'INVALID_ENROLLMENT_DATE'
+
+            WHEN DOB_RAW IS NOT NULL AND DOB IS NULL
+                THEN 'INVALID_DOB'
+
+            WHEN DOB > CURRENT_DATE()
+                THEN 'DOB_IN_FUTURE'
+
+            WHEN LAST_FLIGHT_DATE > CURRENT_DATE()
+                THEN 'FLIGHT_DATE_IN_FUTURE'
+
+            ELSE NULL
+        END AS REJECTION_REASON
+
+    FROM CONVERTED
+)
+
+SELECT
+    MEMBER_NAME,
+    MEMBER_ID,
+    ENROLLMENT_DATE,
+    LAST_FLIGHT_DATE,
+    TIER_CODE,
+    AGENT_NAME,
+    STATE,
+    COUNTRY,
+    DOB_RAW,
+    DOB,
+    IS_ACTIVE,
+    AGE,
+    STALE_MEMBER,
+
+    IFF(REJECTION_REASON IS NULL, TRUE, FALSE),
+    REJECTION_REASON,
+
+    BATCH_ID,
+    SOURCE_FILE_NAME,
+    SOURCE_ROW_NUMBER
+
+FROM DERIVED;
