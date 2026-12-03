@@ -1,10 +1,17 @@
-SET BATCH_ID = 'COUNTRY_CHANGE_TEST_003';
+
+-- ============================================================
+-- 12_CAPTURE_MEMBER_CHANGES.SQL
+-- Purpose: Identify member profile changes before MEMBER_CURRENT
+--          is updated.
+-- ============================================================
 
 WITH LATEST_STAGING AS (
+
     SELECT *
     FROM SKYPOINTS_DB.STAGING.MEMBER_STG
+
     WHERE IS_VALID = TRUE
-      AND BATCH_ID = $BATCH_ID
+      AND BATCH_ID = '{{BATCH_ID}}'
 
     QUALIFY ROW_NUMBER() OVER (
         PARTITION BY MEMBER_ID
@@ -18,16 +25,21 @@ WITH LATEST_STAGING AS (
 ),
 
 CHANGES AS (
+
     SELECT
         S.BATCH_ID,
         S.MEMBER_ID,
+
         T.COUNTRY AS OLD_COUNTRY,
         S.COUNTRY AS NEW_COUNTRY,
 
         CASE
-            WHEN T.MEMBER_ID IS NULL THEN 'NEW_MEMBER'
+            WHEN T.MEMBER_ID IS NULL
+                THEN 'NEW_MEMBER'
+
             WHEN T.COUNTRY IS DISTINCT FROM S.COUNTRY
                 THEN 'COUNTRY_CHANGE'
+
             ELSE 'PROFILE_UPDATE'
         END AS CHANGE_TYPE
 

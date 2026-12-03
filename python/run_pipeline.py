@@ -16,6 +16,8 @@ INBOUND_FOLDER = PROJECT_ROOT / "sample_data" / "inbound"
 
 STAGE_NAME = "@SKYPOINTS_DB.STAGING.SKYPOINTS_INBOUND_STAGE"
 
+SUPPORTED_COUNTRIES = ("IND", "USA", "PHIL", "CAN", "AU")
+
 
 # --------------------------------------------------
 # BATCH ID GENERATION
@@ -286,9 +288,9 @@ def transform_member_staging(cursor, batch_id):
     cursor.execute(
         """
         SELECT
-            COUNT(*) AS TOTAL_STAGING_RECORDS,
-            COUNT_IF(IS_VALID = TRUE) AS VALID_RECORDS,
-            COUNT_IF(IS_VALID = FALSE) AS REJECTED_RECORDS
+            COUNT(*),
+            COUNT_IF(IS_VALID = TRUE),
+            COUNT_IF(IS_VALID = FALSE)
         FROM SKYPOINTS_DB.STAGING.MEMBER_STG
         WHERE BATCH_ID = %s
         """,
@@ -300,8 +302,6 @@ def transform_member_staging(cursor, batch_id):
     print(f"Member staging records: {result[0]}")
     print(f"Valid member records: {result[1]}")
     print(f"Rejected member records: {result[2]}")
-
-    print("Member staging transformation completed.")
 
 
 # --------------------------------------------------
@@ -319,9 +319,9 @@ def transform_redemption_staging(cursor, batch_id):
     cursor.execute(
         """
         SELECT
-            COUNT(*) AS TOTAL_STAGING_RECORDS,
-            COUNT_IF(IS_VALID = TRUE) AS VALID_RECORDS,
-            COUNT_IF(IS_VALID = FALSE) AS REJECTED_RECORDS
+            COUNT(*),
+            COUNT_IF(IS_VALID = TRUE),
+            COUNT_IF(IS_VALID = FALSE)
         FROM SKYPOINTS_DB.STAGING.REDEMPTION_STG
         WHERE BATCH_ID = %s
         """,
@@ -334,11 +334,55 @@ def transform_redemption_staging(cursor, batch_id):
     print(f"Valid redemption records: {result[1]}")
     print(f"Rejected redemption records: {result[2]}")
 
-    print("Redemption staging transformation completed.")
+
+# --------------------------------------------------
+# CAPTURE MEMBER CHANGES - SCRIPT 12
+# --------------------------------------------------
+
+def capture_member_changes(cursor, batch_id):
+
+    sql_file = PROJECT_ROOT / "SQL" / "12_capture_member_changes.sql"
+
+    print("Capturing member changes...")
+
+    execute_batch_sql(cursor, sql_file, batch_id)
+
+    print("Member change detection completed.")
 
 
 # --------------------------------------------------
-# MEMBER INTEGRATION
+# MERGE MEMBER CHANGE LOG - SCRIPT 13
+# --------------------------------------------------
+
+def merge_member_change_log(cursor, batch_id):
+
+    sql_file = PROJECT_ROOT / "SQL" / "13_merge_member_change_log.sql"
+
+    print("Saving member changes into MEMBER_CHANGE_LOG...")
+
+    execute_batch_sql(cursor, sql_file, batch_id)
+
+    cursor.execute(
+        """
+        SELECT
+            CHANGE_TYPE,
+            COUNT(*)
+        FROM SKYPOINTS_DB.DWH.MEMBER_CHANGE_LOG
+        WHERE BATCH_ID = %s
+        GROUP BY CHANGE_TYPE
+        ORDER BY CHANGE_TYPE
+        """,
+        (batch_id,)
+    )
+
+    for result in cursor.fetchall():
+        print(f"{result[0]}: {result[1]}")
+
+    print("Member change log updated.")
+
+
+# --------------------------------------------------
+# MEMBER INTEGRATION - SCRIPT 08
 # --------------------------------------------------
 
 def merge_member_current(cursor, batch_id):
@@ -361,18 +405,112 @@ def merge_member_current(cursor, batch_id):
     result = cursor.fetchone()
 
     print(f"Members integrated in this batch: {result[0]}")
-    print("Member integration completed.")
 
 
 # --------------------------------------------------
-# REDEMPTION INTEGRATION
+# COUNTRY ROUTING VALIDATION
+# --------------------------------------------------
+
+def validate_country_routing(cursor, batch_id):
+
+    print("Validating pending country changes...")
+
+    cursor.execute(
+        """
+        SELECT
+            C.MEMBER_ID,
+            C.OLD_COUNTRY,
+            C.NEW_COUNTRY,
+            M.COUNTRY AS CURRENT_COUNTRY
+
+        FROM SKYPOINTS_DB.DWH.MEMBER_CHANGE_LOG C
+
+        LEFT JOIN SKYPOINTS_DB.INTEGRATION.MEMBER_CURRENT M
+            ON C.MEMBER_ID = M.MEMBER_ID
+
+        WHERE C.BATCH_ID = %s
+          AND C.PROCESS_STATUS = 'PENDING'
+
+          AND (
+              C.NEW_COUNTRY IS NULL
+              OR C.NEW_COUNTRY NOT IN ('IND', 'USA', 'PHIL', 'CAN', 'AU')
+              OR M.MEMBER_ID IS NULL
+              OR C.NEW_COUNTRY IS DISTINCT FROM M.COUNTRY
+          )
+        """,
+        (batch_id,)
+    )
+
+    errors = cursor.fetchall()
+
+    if errors:
+
+        print("Country routing validation failed:")
+
+        for error in errors:
+            print(error)
+
+        raise ValueError(
+            f"Country routing stopped. "
+            f"{len(errors)} invalid pending change(s) found."
+        )
+
+    print("Country routing validation passed.")
+
+
+# --------------------------------------------------
+# INCREMENTAL COUNTRY ROUTING - SCRIPT 14
+# --------------------------------------------------
+
+def route_members_by_country(cursor, batch_id):
+
+    # Validate before executing the routing transaction
+    validate_country_routing(cursor, batch_id)
+
+    sql_file = (
+        PROJECT_ROOT
+        / "SQL"
+        / "14_incremental_country_routing.sql"
+    )
+
+    print("Routing members into country-specific tables...")
+
+    execute_batch_sql(cursor, sql_file, batch_id)
+
+    # Verify that no pending events remain for this batch
+    cursor.execute(
+        """
+        SELECT COUNT(*)
+        FROM SKYPOINTS_DB.DWH.MEMBER_CHANGE_LOG
+        WHERE BATCH_ID = %s
+          AND PROCESS_STATUS = 'PENDING'
+        """,
+        (batch_id,)
+    )
+
+    pending_count = cursor.fetchone()[0]
+
+    if pending_count > 0:
+        raise RuntimeError(
+            f"{pending_count} member change(s) remain pending."
+        )
+
+    print("Country routing completed successfully.")
+
+
+# --------------------------------------------------
+# REDEMPTION INTEGRATION - SCRIPT 24
 # --------------------------------------------------
 
 def merge_redemption_transactions(cursor, batch_id):
 
-    sql_file = PROJECT_ROOT / "SQL" / "24_merge_redemption_transactions.sql"
+    sql_file = (
+        PROJECT_ROOT
+        / "SQL"
+        / "24_merge_redemption_transactions.sql"
+    )
 
-    print("Merging redemption transactions into integration layer...")
+    print("Merging redemption transactions...")
 
     execute_batch_sql(cursor, sql_file, batch_id)
 
@@ -388,7 +526,6 @@ def merge_redemption_transactions(cursor, batch_id):
     result = cursor.fetchone()
 
     print(f"Integrated redemption transactions: {result[0]}")
-    print("Redemption integration completed.")
 
 
 # --------------------------------------------------
@@ -419,13 +556,12 @@ def run_pipeline():
 
     try:
 
-        # 1. Initialize batch audit
+        # 1. Initialize audit
         start_batch_audit(cursor, batch_id, files)
-
         conn.commit()
         audit_started = True
 
-        # 2. Upload incoming files
+        # 2. Upload files
         upload_files(cursor, batch_id, files)
 
         # 3. Load raw tables
@@ -435,40 +571,45 @@ def run_pipeline():
             member_file,
             redemption_file
         )
-
         conn.commit()
 
-        # 4. Transform member data
+        # 4. Member staging
         transform_member_staging(cursor, batch_id)
-
         conn.commit()
 
-        # 5. Transform redemption data
+        # 5. Redemption staging
         transform_redemption_staging(cursor, batch_id)
-
         conn.commit()
 
-        # 6. Merge members into integration layer
+        # 6. Capture changes BEFORE MEMBER_CURRENT is updated
+        capture_member_changes(cursor, batch_id)
+
+        # 7. Save changes in audit/change log
+        merge_member_change_log(cursor, batch_id)
+        conn.commit()
+
+        # 8. Update central member master
         merge_member_current(cursor, batch_id)
-
         conn.commit()
 
-        # 7. Merge redemption transactions
+        # 9. Validate and route country changes
+        route_members_by_country(cursor, batch_id)
+        conn.commit()
+
+        # 10. Integrate redemption transactions
         merge_redemption_transactions(cursor, batch_id)
-
         conn.commit()
 
-        # 8. Update batch audit
+        # 11. Final batch audit
         update_batch_audit(
             cursor,
             batch_id,
-            "INTEGRATION_COMPLETED"
+            "COMPLETED"
         )
-
         conn.commit()
 
         print("=" * 60)
-        print("SKYPOINTS INTEGRATION PIPELINE COMPLETED")
+        print("SKYPOINTS PIPELINE COMPLETED SUCCESSFULLY")
         print(f"Batch ID: {batch_id}")
         print("=" * 60)
 
@@ -485,7 +626,6 @@ def run_pipeline():
                     "FAILED",
                     str(error)[:4000]
                 )
-
                 conn.commit()
 
             except Exception as audit_error:
