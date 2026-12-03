@@ -1,4 +1,8 @@
-SET BATCH_ID = 'COUNTRY_CHANGE_TEST_002';
+-- =====================================================
+-- COMPLETE BATCH AUDIT
+-- =====================================================
+
+SET BATCH_ID = 'COUNTRY_CHANGE_TEST_003';
 
 UPDATE SKYPOINTS_DB.DWH.BATCH_LOG
 SET
