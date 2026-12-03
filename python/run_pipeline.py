@@ -88,6 +88,64 @@ def upload_files(cursor, batch_id, files):
     print("All files uploaded successfully.")
 
 
+def start_batch_audit(cursor, batch_id, files):
+    """Create the audit record before processing starts."""
+
+    source_files = ",".join(file.name for file in files)
+
+    cursor.execute(
+        """
+        INSERT INTO SKYPOINTS_DB.DWH.BATCH_LOG (
+            BATCH_ID,
+            SOURCE_FILE_NAME,
+            BATCH_STATUS,
+            START_TIME
+        )
+        VALUES (%s, %s, 'STARTED', CURRENT_TIMESTAMP())
+        """,
+        (batch_id, source_files)
+    )
+
+    print("Batch audit initialized.")
+
+
+def update_batch_audit(cursor, batch_id, status, error_message=None):
+    """Update batch status and processing counts."""
+
+    cursor.execute(
+        """
+        UPDATE SKYPOINTS_DB.DWH.BATCH_LOG
+        SET
+            TOTAL_RECORDS = (
+                SELECT
+                    (SELECT COUNT(*)
+                     FROM SKYPOINTS_DB.STAGING.MEMBER_RAW
+                     WHERE BATCH_ID = %s)
+                    +
+                    (SELECT COUNT(*)
+                     FROM SKYPOINTS_DB.STAGING.REDEMPTION_RAW
+                     WHERE BATCH_ID = %s)
+            ),
+
+            BATCH_STATUS = %s,
+            END_TIME = CURRENT_TIMESTAMP(),
+            ERROR_MESSAGE = %s
+
+        WHERE BATCH_ID = %s
+        """,
+        (
+            batch_id,
+            batch_id,
+            status,
+            error_message,
+            batch_id
+        )
+    )
+
+    print(f"Batch audit updated: {status}")
+
+
+
 def load_raw_tables(cursor, batch_id, member_file, redemption_file):
 
     sql_file = PROJECT_ROOT / "SQL" / "04_load_raw_tables.sql"
@@ -117,6 +175,7 @@ def load_raw_tables(cursor, batch_id, member_file, redemption_file):
     print("Raw table loading completed.")
 
 
+
 def run_pipeline():
 
     batch_id = generate_batch_id()
@@ -127,6 +186,7 @@ def run_pipeline():
     print(f"Batch ID: {batch_id}")
 
     member_file, redemption_file = discover_files()
+    files = [member_file, redemption_file]
 
     print(f"Member file: {member_file.name}")
     print(f"Redemption file: {redemption_file.name}")
@@ -134,13 +194,18 @@ def run_pipeline():
     conn = get_connection()
     cursor = conn.cursor()
 
-    try:
-        upload_files(
-            cursor,
-            batch_id,
-            [member_file, redemption_file]
-        )
+    audit_started = False
 
+    try:
+        # 1. Initialize batch audit
+        start_batch_audit(cursor, batch_id, files)
+        conn.commit()
+        audit_started = True
+
+        # 2. Upload incoming files
+        upload_files(cursor, batch_id, files)
+
+        # 3. Load raw tables
         load_raw_tables(
             cursor,
             batch_id,
@@ -148,19 +213,40 @@ def run_pipeline():
             redemption_file
         )
 
+        # 4. Record raw ingestion completion
+        update_batch_audit(
+            cursor,
+            batch_id,
+            "RAW_LOADED"
+        )
+        conn.commit()
+
         print("=" * 55)
         print("RAW INGESTION COMPLETED SUCCESSFULLY")
         print(f"Batch ID: {batch_id}")
         print("=" * 55)
 
-    except Exception:
+    except Exception as error:
+
         conn.rollback()
+
+        if audit_started:
+            try:
+                update_batch_audit(
+                    cursor,
+                    batch_id,
+                    "FAILED",
+                    str(error)[:4000]
+                )
+                conn.commit()
+
+            except Exception as audit_error:
+                conn.rollback()
+                print(f"Could not update failure audit: {audit_error}")
+
+        print(f"Pipeline failed: {error}")
         raise
 
     finally:
         cursor.close()
         conn.close()
-
-
-if __name__ == "__main__":
-    run_pipeline()
