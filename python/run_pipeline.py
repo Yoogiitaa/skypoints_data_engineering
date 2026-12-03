@@ -113,34 +113,27 @@ def update_batch_audit(cursor, batch_id, status, error_message=None):
     """Update batch status and processing counts."""
 
     cursor.execute(
-        """
-        UPDATE SKYPOINTS_DB.DWH.BATCH_LOG
-        SET
-            TOTAL_RECORDS = (
-                SELECT
-                    (SELECT COUNT(*)
-                     FROM SKYPOINTS_DB.STAGING.MEMBER_RAW
-                     WHERE BATCH_ID = %s)
-                    +
-                    (SELECT COUNT(*)
-                     FROM SKYPOINTS_DB.STAGING.REDEMPTION_RAW
-                     WHERE BATCH_ID = %s)
-            ),
-
-            BATCH_STATUS = %s,
-            END_TIME = CURRENT_TIMESTAMP(),
-            ERROR_MESSAGE = %s
-
-        WHERE BATCH_ID = %s
-        """,
-        (
-            batch_id,
-            batch_id,
-            status,
-            error_message,
-            batch_id
-        )
-    )
+    """
+    UPDATE SKYPOINTS_DB.DWH.BATCH_LOG
+    SET
+        TOTAL_RECORDS = (
+            SELECT
+                (SELECT COUNT(*)
+                 FROM SKYPOINTS_DB.STAGING.MEMBER_RAW
+                 WHERE BATCH_ID = %s)
+                +
+                (SELECT COUNT(*)
+                 FROM SKYPOINTS_DB.STAGING.REDEMPTION_RAW
+                 WHERE BATCH_ID = %s)
+        ),
+        BATCH_STATUS = %s,
+        END_TIME = CURRENT_TIMESTAMP(),
+        ERROR_MESSAGE = %s
+    WHERE BATCH_ID = %s
+    """,
+    (batch_id, batch_id, status, error_message, batch_id)
+)
+    
 
     print(f"Batch audit updated: {status}")
 
@@ -250,3 +243,6 @@ def run_pipeline():
     finally:
         cursor.close()
         conn.close()
+
+if __name__ == "__main__":
+    run_pipeline()
