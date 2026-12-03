@@ -7,18 +7,32 @@ import re
 from skypoints_connections import get_connection
 
 
+# --------------------------------------------------
+# PROJECT CONFIGURATION
+# --------------------------------------------------
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 INBOUND_FOLDER = PROJECT_ROOT / "sample_data" / "inbound"
 
 STAGE_NAME = "@SKYPOINTS_DB.STAGING.SKYPOINTS_INBOUND_STAGE"
 
 
+# --------------------------------------------------
+# BATCH ID GENERATION
+# --------------------------------------------------
+
 def generate_batch_id():
+
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     unique_id = uuid4().hex[:8].upper()
 
     return f"SKYPOINTS_{timestamp}_{unique_id}"
 
+
+# --------------------------------------------------
+# FILE DISCOVERY
+# --------------------------------------------------
 
 def discover_files():
 
@@ -65,6 +79,10 @@ def discover_files():
     return member_files[0], redemption_files[0]
 
 
+# --------------------------------------------------
+# FILE UPLOAD
+# --------------------------------------------------
+
 def upload_files(cursor, batch_id, files):
 
     batch_stage = f"{STAGE_NAME}/{batch_id}/"
@@ -88,8 +106,11 @@ def upload_files(cursor, batch_id, files):
     print("All files uploaded successfully.")
 
 
+# --------------------------------------------------
+# BATCH AUDIT INITIALIZATION
+# --------------------------------------------------
+
 def start_batch_audit(cursor, batch_id, files):
-    """Create the audit record before processing starts."""
 
     source_files = ",".join(file.name for file in files)
 
@@ -109,35 +130,69 @@ def start_batch_audit(cursor, batch_id, files):
     print("Batch audit initialized.")
 
 
-def update_batch_audit(cursor, batch_id, status, error_message=None):
-    """Update batch status and processing counts."""
+# --------------------------------------------------
+# BATCH AUDIT UPDATE
+# --------------------------------------------------
+
+def update_batch_audit(
+    cursor,
+    batch_id,
+    status,
+    error_message=None
+):
 
     cursor.execute(
-    """
-    UPDATE SKYPOINTS_DB.DWH.BATCH_LOG
-    SET
-        TOTAL_RECORDS = (
-            SELECT
-                (SELECT COUNT(*)
-                 FROM SKYPOINTS_DB.STAGING.MEMBER_RAW
-                 WHERE BATCH_ID = %s)
-                +
-                (SELECT COUNT(*)
-                 FROM SKYPOINTS_DB.STAGING.REDEMPTION_RAW
-                 WHERE BATCH_ID = %s)
-        ),
-        BATCH_STATUS = %s,
-        END_TIME = CURRENT_TIMESTAMP(),
-        ERROR_MESSAGE = %s
-    WHERE BATCH_ID = %s
-    """,
-    (batch_id, batch_id, status, error_message, batch_id)
-)
-    
+        """
+        UPDATE SKYPOINTS_DB.DWH.BATCH_LOG
+        SET
+            TOTAL_RECORDS = (
+                SELECT
+                    (SELECT COUNT(*)
+                     FROM SKYPOINTS_DB.STAGING.MEMBER_RAW
+                     WHERE BATCH_ID = %s)
+                    +
+                    (SELECT COUNT(*)
+                     FROM SKYPOINTS_DB.STAGING.REDEMPTION_RAW
+                     WHERE BATCH_ID = %s)
+            ),
+
+            VALID_RECORDS = (
+                SELECT COUNT(*)
+                FROM SKYPOINTS_DB.STAGING.MEMBER_STG
+                WHERE BATCH_ID = %s
+                  AND IS_VALID = TRUE
+            ),
+
+            REJECTED_RECORDS = (
+                SELECT COUNT(*)
+                FROM SKYPOINTS_DB.STAGING.MEMBER_STG
+                WHERE BATCH_ID = %s
+                  AND IS_VALID = FALSE
+            ),
+
+            BATCH_STATUS = %s,
+            END_TIME = CURRENT_TIMESTAMP(),
+            ERROR_MESSAGE = %s
+
+        WHERE BATCH_ID = %s
+        """,
+        (
+            batch_id,
+            batch_id,
+            batch_id,
+            batch_id,
+            status,
+            error_message,
+            batch_id
+        )
+    )
 
     print(f"Batch audit updated: {status}")
 
 
+# --------------------------------------------------
+# RAW TABLE LOADING
+# --------------------------------------------------
 
 def load_raw_tables(cursor, batch_id, member_file, redemption_file):
 
@@ -168,17 +223,72 @@ def load_raw_tables(cursor, batch_id, member_file, redemption_file):
     print("Raw table loading completed.")
 
 
+# --------------------------------------------------
+# MEMBER STAGING TRANSFORMATION
+# --------------------------------------------------
+
+def transform_member_staging(cursor, batch_id):
+
+    sql_file = PROJECT_ROOT / "SQL" / "06_transform_members.sql"
+
+    if not sql_file.exists():
+        raise FileNotFoundError(
+            f"SQL file not found: {sql_file}"
+        )
+
+    sql_template = sql_file.read_text(encoding="utf-8")
+
+    sql_script = sql_template.replace(
+        "{{BATCH_ID}}",
+        batch_id
+    )
+
+    print("Transforming member raw data into staging...")
+
+    cursors = cursor.connection.execute_string(sql_script)
+
+    for statement_cursor in cursors:
+        if statement_cursor.description:
+            print(statement_cursor.fetchall())
+
+    # Verify staging counts for this batch
+    cursor.execute(
+        """
+        SELECT
+            COUNT(*) AS TOTAL_STAGING_RECORDS,
+            COUNT_IF(IS_VALID = TRUE) AS VALID_RECORDS,
+            COUNT_IF(IS_VALID = FALSE) AS REJECTED_RECORDS
+        FROM SKYPOINTS_DB.STAGING.MEMBER_STG
+        WHERE BATCH_ID = %s
+        """,
+        (batch_id,)
+    )
+
+    result = cursor.fetchone()
+
+    print(f"Staging records: {result[0]}")
+    print(f"Valid records: {result[1]}")
+    print(f"Rejected records: {result[2]}")
+
+    print("Member staging transformation completed.")
+
+
+# --------------------------------------------------
+# MAIN PIPELINE CONTROLLER
+# --------------------------------------------------
 
 def run_pipeline():
 
     batch_id = generate_batch_id()
 
-    print("=" * 55)
+    print("=" * 60)
     print("SKYPOINTS DATA PIPELINE")
-    print("=" * 55)
+    print("=" * 60)
+
     print(f"Batch ID: {batch_id}")
 
     member_file, redemption_file = discover_files()
+
     files = [member_file, redemption_file]
 
     print(f"Member file: {member_file.name}")
@@ -190,8 +300,10 @@ def run_pipeline():
     audit_started = False
 
     try:
+
         # 1. Initialize batch audit
         start_batch_audit(cursor, batch_id, files)
+
         conn.commit()
         audit_started = True
 
@@ -206,24 +318,33 @@ def run_pipeline():
             redemption_file
         )
 
-        # 4. Record raw ingestion completion
+        conn.commit()
+
+        # 4. Transform member raw data into staging
+        transform_member_staging(cursor, batch_id)
+
+        conn.commit()
+
+        # 5. Update batch audit
         update_batch_audit(
             cursor,
             batch_id,
-            "RAW_LOADED"
+            "MEMBER_STAGED"
         )
+
         conn.commit()
 
-        print("=" * 55)
-        print("RAW INGESTION COMPLETED SUCCESSFULLY")
+        print("=" * 60)
+        print("MEMBER STAGING COMPLETED SUCCESSFULLY")
         print(f"Batch ID: {batch_id}")
-        print("=" * 55)
+        print("=" * 60)
 
     except Exception as error:
 
         conn.rollback()
 
         if audit_started:
+
             try:
                 update_batch_audit(
                     cursor,
@@ -231,18 +352,30 @@ def run_pipeline():
                     "FAILED",
                     str(error)[:4000]
                 )
+
                 conn.commit()
 
             except Exception as audit_error:
+
                 conn.rollback()
-                print(f"Could not update failure audit: {audit_error}")
+
+                print(
+                    f"Could not update failure audit: {audit_error}"
+                )
 
         print(f"Pipeline failed: {error}")
+
         raise
 
     finally:
+
         cursor.close()
         conn.close()
+
+
+# --------------------------------------------------
+# SCRIPT ENTRY POINT
+# --------------------------------------------------
 
 if __name__ == "__main__":
     run_pipeline()
