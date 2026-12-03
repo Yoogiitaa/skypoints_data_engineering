@@ -12,7 +12,6 @@ from skypoints_connections import get_connection
 # --------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
 INBOUND_FOLDER = PROJECT_ROOT / "sample_data" / "inbound"
 
 STAGE_NAME = "@SKYPOINTS_DB.STAGING.SKYPOINTS_INBOUND_STAGE"
@@ -157,17 +156,29 @@ def update_batch_audit(
             ),
 
             VALID_RECORDS = (
-                SELECT COUNT(*)
-                FROM SKYPOINTS_DB.STAGING.MEMBER_STG
-                WHERE BATCH_ID = %s
-                  AND IS_VALID = TRUE
+                SELECT
+                    (SELECT COUNT(*)
+                     FROM SKYPOINTS_DB.STAGING.MEMBER_STG
+                     WHERE BATCH_ID = %s
+                       AND IS_VALID = TRUE)
+                    +
+                    (SELECT COUNT(*)
+                     FROM SKYPOINTS_DB.STAGING.REDEMPTION_STG
+                     WHERE BATCH_ID = %s
+                       AND IS_VALID = TRUE)
             ),
 
             REJECTED_RECORDS = (
-                SELECT COUNT(*)
-                FROM SKYPOINTS_DB.STAGING.MEMBER_STG
-                WHERE BATCH_ID = %s
-                  AND IS_VALID = FALSE
+                SELECT
+                    (SELECT COUNT(*)
+                     FROM SKYPOINTS_DB.STAGING.MEMBER_STG
+                     WHERE BATCH_ID = %s
+                       AND IS_VALID = FALSE)
+                    +
+                    (SELECT COUNT(*)
+                     FROM SKYPOINTS_DB.STAGING.REDEMPTION_STG
+                     WHERE BATCH_ID = %s
+                       AND IS_VALID = FALSE)
             ),
 
             BATCH_STATUS = %s,
@@ -177,6 +188,8 @@ def update_batch_audit(
         WHERE BATCH_ID = %s
         """,
         (
+            batch_id,
+            batch_id,
             batch_id,
             batch_id,
             batch_id,
@@ -251,7 +264,6 @@ def transform_member_staging(cursor, batch_id):
         if statement_cursor.description:
             print(statement_cursor.fetchall())
 
-    # Verify staging counts for this batch
     cursor.execute(
         """
         SELECT
@@ -266,11 +278,63 @@ def transform_member_staging(cursor, batch_id):
 
     result = cursor.fetchone()
 
-    print(f"Staging records: {result[0]}")
-    print(f"Valid records: {result[1]}")
-    print(f"Rejected records: {result[2]}")
+    print(f"Member staging records: {result[0]}")
+    print(f"Valid member records: {result[1]}")
+    print(f"Rejected member records: {result[2]}")
 
     print("Member staging transformation completed.")
+
+
+# --------------------------------------------------
+# REDEMPTION STAGING TRANSFORMATION
+# --------------------------------------------------
+
+def transform_redemption_staging(cursor, batch_id):
+
+    sql_file = PROJECT_ROOT / "SQL" / "22_load_redemption_stg.sql"
+
+    if not sql_file.exists():
+        raise FileNotFoundError(
+            f"SQL file not found: {sql_file}"
+        )
+
+    sql_template = sql_file.read_text(encoding="utf-8")
+
+    sql_script = sql_template.replace(
+        "{{BATCH_ID}}",
+        batch_id
+    )
+
+    if "{{BATCH_ID}}" in sql_script:
+        raise ValueError("Batch ID placeholder was not replaced.")
+
+    print("Transforming redemption raw data into staging...")
+
+    cursors = cursor.connection.execute_string(sql_script)
+
+    for statement_cursor in cursors:
+        if statement_cursor.description:
+            print(statement_cursor.fetchall())
+
+    cursor.execute(
+        """
+        SELECT
+            COUNT(*) AS TOTAL_STAGING_RECORDS,
+            COUNT_IF(IS_VALID = TRUE) AS VALID_RECORDS,
+            COUNT_IF(IS_VALID = FALSE) AS REJECTED_RECORDS
+        FROM SKYPOINTS_DB.STAGING.REDEMPTION_STG
+        WHERE BATCH_ID = %s
+        """,
+        (batch_id,)
+    )
+
+    result = cursor.fetchone()
+
+    print(f"Redemption staging records: {result[0]}")
+    print(f"Valid redemption records: {result[1]}")
+    print(f"Rejected redemption records: {result[2]}")
+
+    print("Redemption staging transformation completed.")
 
 
 # --------------------------------------------------
@@ -288,7 +352,6 @@ def run_pipeline():
     print(f"Batch ID: {batch_id}")
 
     member_file, redemption_file = discover_files()
-
     files = [member_file, redemption_file]
 
     print(f"Member file: {member_file.name}")
@@ -320,22 +383,27 @@ def run_pipeline():
 
         conn.commit()
 
-        # 4. Transform member raw data into staging
+        # 4. Transform member data
         transform_member_staging(cursor, batch_id)
 
         conn.commit()
 
-        # 5. Update batch audit
+        # 5. Transform redemption data
+        transform_redemption_staging(cursor, batch_id)
+
+        conn.commit()
+
+        # 6. Update batch audit
         update_batch_audit(
             cursor,
             batch_id,
-            "MEMBER_STAGED"
+            "STAGING_COMPLETED"
         )
 
         conn.commit()
 
         print("=" * 60)
-        print("MEMBER STAGING COMPLETED SUCCESSFULLY")
+        print("MEMBER AND REDEMPTION STAGING COMPLETED")
         print(f"Batch ID: {batch_id}")
         print("=" * 60)
 
