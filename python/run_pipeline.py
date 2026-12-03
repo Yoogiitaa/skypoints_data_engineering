@@ -204,6 +204,41 @@ def update_batch_audit(
 
 
 # --------------------------------------------------
+# SQL TEMPLATE EXECUTION
+# --------------------------------------------------
+
+def execute_batch_sql(cursor, sql_file, batch_id):
+
+    if not sql_file.exists():
+        raise FileNotFoundError(
+            f"SQL file not found: {sql_file}"
+        )
+
+    sql_template = sql_file.read_text(encoding="utf-8")
+
+    if "{{BATCH_ID}}" not in sql_template:
+        raise ValueError(
+            f"Batch ID placeholder missing in {sql_file.name}"
+        )
+
+    sql_script = sql_template.replace(
+        "{{BATCH_ID}}",
+        batch_id
+    )
+
+    if "{{BATCH_ID}}" in sql_script:
+        raise ValueError(
+            f"Batch ID placeholder was not replaced in {sql_file.name}"
+        )
+
+    cursors = cursor.connection.execute_string(sql_script)
+
+    for statement_cursor in cursors:
+        if statement_cursor.description:
+            print(statement_cursor.fetchall())
+
+
+# --------------------------------------------------
 # RAW TABLE LOADING
 # --------------------------------------------------
 
@@ -244,25 +279,9 @@ def transform_member_staging(cursor, batch_id):
 
     sql_file = PROJECT_ROOT / "SQL" / "06_transform_members.sql"
 
-    if not sql_file.exists():
-        raise FileNotFoundError(
-            f"SQL file not found: {sql_file}"
-        )
-
-    sql_template = sql_file.read_text(encoding="utf-8")
-
-    sql_script = sql_template.replace(
-        "{{BATCH_ID}}",
-        batch_id
-    )
-
     print("Transforming member raw data into staging...")
 
-    cursors = cursor.connection.execute_string(sql_script)
-
-    for statement_cursor in cursors:
-        if statement_cursor.description:
-            print(statement_cursor.fetchall())
+    execute_batch_sql(cursor, sql_file, batch_id)
 
     cursor.execute(
         """
@@ -293,28 +312,9 @@ def transform_redemption_staging(cursor, batch_id):
 
     sql_file = PROJECT_ROOT / "SQL" / "22_load_redemption_stg.sql"
 
-    if not sql_file.exists():
-        raise FileNotFoundError(
-            f"SQL file not found: {sql_file}"
-        )
-
-    sql_template = sql_file.read_text(encoding="utf-8")
-
-    sql_script = sql_template.replace(
-        "{{BATCH_ID}}",
-        batch_id
-    )
-
-    if "{{BATCH_ID}}" in sql_script:
-        raise ValueError("Batch ID placeholder was not replaced.")
-
     print("Transforming redemption raw data into staging...")
 
-    cursors = cursor.connection.execute_string(sql_script)
-
-    for statement_cursor in cursors:
-        if statement_cursor.description:
-            print(statement_cursor.fetchall())
+    execute_batch_sql(cursor, sql_file, batch_id)
 
     cursor.execute(
         """
@@ -337,6 +337,32 @@ def transform_redemption_staging(cursor, batch_id):
     print("Redemption staging transformation completed.")
 
 
+# --------------------------------------------------
+# MEMBER INTEGRATION
+# --------------------------------------------------
+
+def merge_member_current(cursor, batch_id):
+
+    sql_file = PROJECT_ROOT / "SQL" / "08_merge_member_current.sql"
+
+    print("Merging members into MEMBER_CURRENT...")
+
+    execute_batch_sql(cursor, sql_file, batch_id)
+
+    cursor.execute(
+        """
+        SELECT COUNT(*)
+        FROM SKYPOINTS_DB.INTEGRATION.MEMBER_CURRENT
+        WHERE BATCH_ID = %s
+        """,
+        (batch_id,)
+    )
+
+    result = cursor.fetchone()
+
+    print(f"Members integrated in this batch: {result[0]}")
+    print("Member integration completed.")
+
 
 # --------------------------------------------------
 # REDEMPTION INTEGRATION
@@ -346,25 +372,9 @@ def merge_redemption_transactions(cursor, batch_id):
 
     sql_file = PROJECT_ROOT / "SQL" / "24_merge_redemption_transactions.sql"
 
-    if not sql_file.exists():
-        raise FileNotFoundError(
-            f"SQL file not found: {sql_file}"
-        )
-
-    sql_template = sql_file.read_text(encoding="utf-8")
-
-    sql_script = sql_template.replace(
-        "{{BATCH_ID}}",
-        batch_id
-    )
-
     print("Merging redemption transactions into integration layer...")
 
-    cursors = cursor.connection.execute_string(sql_script)
-
-    for statement_cursor in cursors:
-        if statement_cursor.description:
-            print(statement_cursor.fetchall())
+    execute_batch_sql(cursor, sql_file, batch_id)
 
     cursor.execute(
         """
@@ -379,7 +389,6 @@ def merge_redemption_transactions(cursor, batch_id):
 
     print(f"Integrated redemption transactions: {result[0]}")
     print("Redemption integration completed.")
-
 
 
 # --------------------------------------------------
@@ -397,6 +406,7 @@ def run_pipeline():
     print(f"Batch ID: {batch_id}")
 
     member_file, redemption_file = discover_files()
+
     files = [member_file, redemption_file]
 
     print(f"Member file: {member_file.name}")
@@ -438,17 +448,27 @@ def run_pipeline():
 
         conn.commit()
 
-        # 6. Update batch audit
+        # 6. Merge members into integration layer
+        merge_member_current(cursor, batch_id)
+
+        conn.commit()
+
+        # 7. Merge redemption transactions
+        merge_redemption_transactions(cursor, batch_id)
+
+        conn.commit()
+
+        # 8. Update batch audit
         update_batch_audit(
             cursor,
             batch_id,
-            "STAGING_COMPLETED"
+            "INTEGRATION_COMPLETED"
         )
 
         conn.commit()
 
         print("=" * 60)
-        print("MEMBER AND REDEMPTION STAGING COMPLETED")
+        print("SKYPOINTS INTEGRATION PIPELINE COMPLETED")
         print(f"Batch ID: {batch_id}")
         print("=" * 60)
 
