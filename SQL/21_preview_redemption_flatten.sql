@@ -1,0 +1,29 @@
+SELECT
+    R.RAW_PAYLOAD:member_id::VARCHAR AS MEMBER_ID,
+
+    TRY_TO_DATE(
+        R.RAW_PAYLOAD:feed_date::VARCHAR,
+        'YYYYMMDD'
+    ) AS FEED_DATE,
+
+    F.VALUE:txn_id::VARCHAR AS TXN_ID,
+
+    TRY_TO_DATE(
+        F.VALUE:txn_date::VARCHAR,
+        'YYYYMMDD'
+    ) AS TXN_DATE,
+
+    F.VALUE:partner::VARCHAR AS PARTNER,
+
+    F.VALUE:miles_redeemed::NUMBER AS MILES_REDEEMED,
+
+    F.VALUE:status::VARCHAR AS STATUS,
+
+    R.BATCH_ID,
+    R.SOURCE_FILE_NAME,
+    R.SOURCE_ROW_NUMBER
+
+FROM SKYPOINTS_DB.STAGING.REDEMPTION_RAW R,
+LATERAL FLATTEN(
+    INPUT => R.RAW_PAYLOAD:redemptions
+) F;
