@@ -337,6 +337,51 @@ def transform_redemption_staging(cursor, batch_id):
     print("Redemption staging transformation completed.")
 
 
+
+# --------------------------------------------------
+# REDEMPTION INTEGRATION
+# --------------------------------------------------
+
+def merge_redemption_transactions(cursor, batch_id):
+
+    sql_file = PROJECT_ROOT / "SQL" / "24_merge_redemption_transactions.sql"
+
+    if not sql_file.exists():
+        raise FileNotFoundError(
+            f"SQL file not found: {sql_file}"
+        )
+
+    sql_template = sql_file.read_text(encoding="utf-8")
+
+    sql_script = sql_template.replace(
+        "{{BATCH_ID}}",
+        batch_id
+    )
+
+    print("Merging redemption transactions into integration layer...")
+
+    cursors = cursor.connection.execute_string(sql_script)
+
+    for statement_cursor in cursors:
+        if statement_cursor.description:
+            print(statement_cursor.fetchall())
+
+    cursor.execute(
+        """
+        SELECT COUNT(*)
+        FROM SKYPOINTS_DB.INTEGRATION.REDEMPTION_TRANSACTIONS
+        WHERE BATCH_ID = %s
+        """,
+        (batch_id,)
+    )
+
+    result = cursor.fetchone()
+
+    print(f"Integrated redemption transactions: {result[0]}")
+    print("Redemption integration completed.")
+
+
+
 # --------------------------------------------------
 # MAIN PIPELINE CONTROLLER
 # --------------------------------------------------
