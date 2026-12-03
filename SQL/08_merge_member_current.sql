@@ -1,12 +1,13 @@
 SET BATCH_ID = 'SKYPOINTS_DEMO_001';
 
-MERGE INTO SKYPOINTS_DB.INTEGRATION.MEMBER_CURRENT AS T
+MERGE INTO SKYPOINTS_DB.INTEGRATION.MEMBER_CURRENT T
 
 USING (
     SELECT *
     FROM SKYPOINTS_DB.STAGING.MEMBER_STG
-WHERE IS_VALID = TRUE
-  AND BATCH_ID = $BATCH_ID
+    WHERE IS_VALID = TRUE
+      AND BATCH_ID = $BATCH_ID
+
     QUALIFY ROW_NUMBER() OVER (
         PARTITION BY MEMBER_ID
         ORDER BY
@@ -14,31 +15,23 @@ WHERE IS_VALID = TRUE
             SOURCE_VERSION DESC NULLS LAST,
             LOAD_TIMESTAMP DESC,
             SOURCE_ROW_NUMBER DESC,
-            SOURCE_FILE_NAME DESC,
-            BATCH_ID DESC
+            SOURCE_FILE_NAME DESC
     ) = 1
-) AS S
+) S
 
 ON T.MEMBER_ID = S.MEMBER_ID
 
 WHEN MATCHED AND (
-
-    -- Incoming record has a source timestamp; target does not
     (
         S.SOURCE_UPDATED_AT IS NOT NULL
-        AND T.SOURCE_UPDATED_AT IS NULL
+        AND (
+            T.SOURCE_UPDATED_AT IS NULL
+            OR S.SOURCE_UPDATED_AT > T.SOURCE_UPDATED_AT
+        )
     )
 
     OR
 
-    -- Incoming source timestamp is newer
-    (
-        S.SOURCE_UPDATED_AT > T.SOURCE_UPDATED_AT
-    )
-
-    OR
-
-    -- Same timestamp, but incoming source version is higher
     (
         EQUAL_NULL(S.SOURCE_UPDATED_AT, T.SOURCE_UPDATED_AT)
         AND S.SOURCE_VERSION IS NOT NULL
@@ -50,10 +43,9 @@ WHEN MATCHED AND (
 
     OR
 
-    -- Same timestamp and both versions are NULL:
-    -- use staging arrival time as fallback
     (
-        EQUAL_NULL(S.SOURCE_UPDATED_AT, T.SOURCE_UPDATED_AT)
+        S.SOURCE_UPDATED_AT IS NULL
+        AND T.SOURCE_UPDATED_AT IS NULL
         AND S.SOURCE_VERSION IS NULL
         AND T.SOURCE_VERSION IS NULL
         AND S.LOAD_TIMESTAMP > T.STAGING_LOAD_TIMESTAMP
