@@ -1,4 +1,3 @@
-SET BATCH_ID = 'COUNTRY_CHANGE_TEST_003';
 
 MERGE INTO SKYPOINTS_DB.DWH.MEMBER_CHANGE_LOG T
 
@@ -7,7 +6,7 @@ USING (
         SELECT *
         FROM SKYPOINTS_DB.STAGING.MEMBER_STG
         WHERE IS_VALID = TRUE
-          AND BATCH_ID = $BATCH_ID
+          AND BATCH_ID = '{{BATCH_ID}}'
 
         QUALIFY ROW_NUMBER() OVER (
             PARTITION BY MEMBER_ID
@@ -30,8 +29,10 @@ USING (
             CASE
                 WHEN T.MEMBER_ID IS NULL
                     THEN 'NEW_MEMBER'
+
                 WHEN T.COUNTRY IS DISTINCT FROM S.COUNTRY
                     THEN 'COUNTRY_CHANGE'
+
                 ELSE 'PROFILE_UPDATE'
             END AS CHANGE_TYPE
 
